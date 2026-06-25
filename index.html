@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>像素小鸟 · Pixel Bird</title>
+<style>
+:root {
+  --bg: #1a1a2e;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: var(--bg);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.game-wrapper {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+canvas {
+  border: 4px solid #3a2f28;
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 8px #5c3d2e,
+    0 0 0 12px #3a2f28,
+    0 8px 32px rgba(0,0,0,.5);
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: none;
+}
+
+.ui-bar {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+}
+
+.pixel-btn {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 14px;
+  padding: 12px 24px;
+  background: #e8a840;
+  color: #3a1a00;
+  border: none;
+  border-bottom: 6px solid #8b5e2b;
+  border-right: 4px solid #8b5e2b;
+  cursor: pointer;
+  image-rendering: pixelated;
+  transition: all .05s;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+.pixel-btn:hover {
+  background: #f0b850;
+  border-bottom-width: 4px;
+  border-right-width: 2px;
+  transform: translate(2px, 2px);
+}
+.pixel-btn:active {
+  border-bottom-width: 2px;
+  border-right-width: 1px;
+  transform: translate(4px, 4px);
+  background: #d09830;
+}
+
+.score-display {
+  color: #fff;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 16px;
+  background: #2a1a0a;
+  padding: 12px 20px;
+  border: 3px solid #5c3d2e;
+  border-radius: 2px;
+  letter-spacing: 3px;
+}
+.score-display span {
+  color: #f0b850;
+  font-size: 20px;
+}
+
+.instructions {
+  color: #8b7355;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 10px;
+  text-align: center;
+  letter-spacing: 1px;
+  line-height: 1.8;
+}
+.instructions span {
+  color: #e8a840;
+}
+</style>
+</head>
+<body>
+
+<div class="game-wrapper">
+  <canvas id="gameCanvas"></canvas>
+  <div class="ui-bar">
+    <div class="score-display">🏆 <span id="scoreText">0</span></div>
+    <div class="score-display">🏅 <span id="bestText">0</span></div>
+    <button class="pixel-btn" id="restartBtn">↺ 再来</button>
+  </div>
+  <div class="instructions">
+    🖱 <span>鼠标上下移动</span> 控制小鸟 &nbsp;|&nbsp;
+    🖱 <span>点击</span> 开始 / 暂停 &nbsp;|&nbsp;
+    ⌨ <span>空格</span> 也能飞
+  </div>
+</div>
+
+<script>
+// ============================================================
+// PIXEL BIRD GAME
+// ============================================================
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Pixel-perfect canvas size
+const W = 400;
+const H = 600;
+canvas.width = W;
+canvas.height = H;
+
+// Scale for display
+const SCALE = 1.35;
+canvas.style.width = (W * SCALE) + 'px';
+canvas.style.height = (H * SCALE) + 'px';
+
+// ============================================================
+// GAME STATE
+// ============================================================
+const GRAVITY = 0.15;      // 轻重力，小鸟飘落慢
+const FLAP_FORCE = -4.8;   // 点击弹跳力度（轻柔好控）
+const PIPE_SPEED_BASE = 1.0;    // 起始速度（慢）
+const PIPE_SPEED_MAX = 4.5;     // 最高速度上限
+const PIPE_SPEED_PER_SCORE = 0.08; // 每得1分增加的速度
+const PIPE_WIDTH = 52;
+const PIPE_GAP = 180;      // 管道间距（宽松）
+const PIPE_SPAWN_INTERVAL = 160; // 管道水平间距（大间隔）
+const PIPE_SPAWN_MIN = 100;      // 最快生成间隔
+const GROUND_H = 56;
+
+let bird = { x: 80, y: H / 2, vy: 0 };
+let pipes = [];
+let score = 0;
+let bestScore = parseInt(localStorage.getItem('pixelBirdBest')) || 0;
+let gameState = 'waiting'; // waiting | playing | dead
+let frameCount = 0;
+let mouseY = H / 2;
+let targetMouseY = H / 2;
+let screenShake = 0;
+let particles = [];
+let passedPipes = new Set();
+
+// Update best score display
+document.getElementById('bestText').textContent = bestScore;
+
+// ============================================================
+// PARTICLE SYSTEM (for death / score effects)
+// ============================================================
+function spawnParticles(x, y, count, colors, spread = 3) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * spread,
+      vy: (Math.random() - 0.8) * spread - 1,
+      life: 30 + Math.random() * 20,
+      maxLife: 50,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      size: 1 + Math.floor(Math.random() * 2),
+    });
+  }
+}
+
+function updateParticles() {
+  particles = particles.filter(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.15;
+    p.life--;
+    return p.life > 0;
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    const alpha = p.life / p.maxLife;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(Math.floor(p.x), Math.floor(p.y), p.size, p.size);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ============================================================
+// DRAWING FUNCTIONS
+// ============================================================
+
+function drawSky() {
+  // 柔和渐变天空
+  const grad = ctx.createLinearGradient(0, 0, 0, H - GROUND_H);
+  grad.addColorStop(0, '#1a1a4e');
+  grad.addColorStop(0.3, '#2d3a8c');
+  grad.addColorStop(0.6, '#5b8fd4');
+  grad.addColorStop(1, '#a8d8ea');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H - GROUND_H);
+
+  // 星星
+  const stars = [
+    [30,25],[80,18],[140,35],[200,22],[260,40],[310,15],[360,30],[380,50],
+    [55,55],[110,60],[170,45],[230,55],[295,65],[350,45],
+    [20,70],[95,85],[155,75],[215,90],[275,70],[330,80],
+  ];
+  ctx.fillStyle = '#ffffff';
+  const twinkle = Math.sin(frameCount * 0.04) * 0.4 + 0.6;
+  stars.forEach(([sx, sy], i) => {
+    const alpha = (Math.sin(frameCount * 0.03 + i) * 0.3 + 0.7) * twinkle;
+    ctx.globalAlpha = alpha;
+    ctx.fillRect(sx, sy, 2, 2);
+    ctx.fillRect(sx + 1, sy - 1, 1, 1);
+    ctx.fillRect(sx - 1, sy + 1, 1, 1);
+  });
+  ctx.globalAlpha = 1;
+
+  // 月亮
+  const mx = 330, my = 55;
+  ctx.fillStyle = '#ffe8b0';
+  ctx.fillRect(mx - 6, my - 6, 12, 12);
+  ctx.fillRect(mx - 8, my - 4, 16, 8);
+  ctx.fillRect(mx - 4, my - 8, 8, 16);
+  // 月牙暗面
+  ctx.fillStyle = '#1a1a4e';
+  ctx.fillRect(mx + 2, my - 3, 8, 10);
+
+  // 远山
+  ctx.fillStyle = '#2a3a5c';
+  ctx.beginPath();
+  ctx.moveTo(0, H - GROUND_H);
+  for (let x = 0; x <= W; x += 20) {
+    ctx.lineTo(x, H - GROUND_H - 30 - Math.sin(x * 0.02) * 25 - Math.sin(x * 0.05) * 15);
+  }
+  ctx.lineTo(W, H - GROUND_H);
+  ctx.fill();
+
+  // 近山
+  ctx.fillStyle = '#1e2a3e';
+  ctx.beginPath();
+  ctx.moveTo(0, H - GROUND_H);
+  for (let x = 0; x <= W; x += 20) {
+    ctx.lineTo(x, H - GROUND_H - 15 - Math.sin(x * 0.03 + 1.5) * 18 - Math.sin(x * 0.07) * 10);
+  }
+  ctx.lineTo(W, H - GROUND_H);
+  ctx.fill();
+}
+
+function drawClouds() {
+  const clouds = [
+    { x: 50, y: 100, w: 70, h: 24 },
+    { x: 180, y: 60, w: 90, h: 28 },
+    { x: 300, y: 130, w: 60, h: 20 },
+    { x: 20, y: 180, w: 80, h: 26 },
+    { x: 250, y: 200, w: 100, h: 24 },
+  ];
+
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  clouds.forEach(cloud => {
+    const parallaxX = (cloud.x - frameCount * 0.2) % (W + 200) - 100;
+    const drawX = parallaxX < -100 ? parallaxX + W + 200 : parallaxX;
+    // 柔和的圆角云
+    ctx.beginPath();
+    const cx = drawX + cloud.w / 2;
+    const cy = cloud.y + cloud.h / 2;
+    ctx.ellipse(cx, cy, cloud.w / 2, cloud.h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawGround() {
+  // 草皮
+  ctx.fillStyle = '#7ec850';
+  ctx.fillRect(0, H - GROUND_H, W, GROUND_H);
+
+  // 草叶细节
+  ctx.fillStyle = '#8fd860';
+  for (let x = 0; x < W; x += 8) {
+    ctx.fillRect(x, H - GROUND_H, 4, 10 + (x % 6));
+  }
+  ctx.fillStyle = '#5a9e3f';
+  for (let x = 4; x < W; x += 10) {
+    ctx.fillRect(x, H - GROUND_H - 2, 2, 8);
+  }
+
+  // 泥土层
+  ctx.fillStyle = '#c8a060';
+  ctx.fillRect(0, H - GROUND_H + 12, W, 14);
+  ctx.fillStyle = '#b08040';
+  ctx.fillRect(0, H - GROUND_H + 26, W, 16);
+  ctx.fillStyle = '#906830';
+  ctx.fillRect(0, H - GROUND_H + 42, W, 14);
+
+  // 泥土纹理
+  ctx.fillStyle = '#a07040';
+  for (let x = 0; x < W; x += 12) {
+    ctx.fillRect(x, H - GROUND_H + 16 + (x % 10), 4, 3);
+  }
+}
+
+function drawPipe(pipe) {
+  const { x, topH, bottomY } = pipe;
+
+  const rimH = 20;
+  const bodyW = PIPE_WIDTH;
+  const rimW = bodyW + 10;
+  const rimOffset = -5;
+
+  // === TOP PIPE ===
+  // 管身 — 纯绿色
+  ctx.fillStyle = '#4aaf3f';
+  ctx.fillRect(x, 0, bodyW, topH - rimH);
+  // 右侧高光
+  ctx.fillStyle = '#5cc94f';
+  ctx.fillRect(x + bodyW - 8, 0, 8, topH - rimH);
+  // 左侧阴影
+  ctx.fillStyle = '#3d9a33';
+  ctx.fillRect(x, 0, 6, topH - rimH);
+
+  // 顶部管口
+  ctx.fillStyle = '#5cc94f';
+  ctx.fillRect(x + rimOffset, topH - rimH, rimW, rimH);
+  ctx.fillStyle = '#3d9a33';
+  ctx.fillRect(x + rimOffset, topH - 4, rimW, 5);
+
+  // === BOTTOM PIPE ===
+  // 底部管口
+  ctx.fillStyle = '#5cc94f';
+  ctx.fillRect(x + rimOffset, bottomY, rimW, rimH);
+  ctx.fillStyle = '#3d9a33';
+  ctx.fillRect(x + rimOffset, bottomY, rimW, 5);
+
+  // 管身 — 纯绿色
+  ctx.fillStyle = '#4aaf3f';
+  ctx.fillRect(x, bottomY + rimH, bodyW, H - GROUND_H - bottomY - rimH);
+  // 右侧高光
+  ctx.fillStyle = '#5cc94f';
+  ctx.fillRect(x + bodyW - 8, bottomY + rimH, 8, H - GROUND_H - bottomY - rimH);
+  // 左侧阴影
+  ctx.fillStyle = '#3d9a33';
+  ctx.fillRect(x, bottomY + rimH, 6, H - GROUND_H - bottomY - rimH);
+}
+
+function drawBird() {
+  if (gameState === 'dead') return;
+
+  const bx = Math.floor(bird.x);
+  const by = Math.floor(bird.y);
+  const flapPhase = Math.sin(frameCount * 0.4);
+  const wingUp = gameState === 'playing' ? flapPhase : 0;
+
+  const S = 2;
+  const PX = (rx, ry, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(bx + rx * S, by + ry * S, S, S);
+  };
+
+  // 圆胖小鸟像素画（16x14）
+  // 身体 — 圆润的红色，肚皮白色
+  const pixels = [
+    // 头顶
+    [5,0,'#e84040'],[6,0,'#e84040'],[7,0,'#e84040'],[8,0,'#e84040'],
+    [4,1,'#e84040'],[5,1,'#e84040'],[6,1,'#ff5050'],[7,1,'#ff5050'],[8,1,'#e84040'],[9,1,'#e84040'],
+    [3,2,'#e84040'],[4,2,'#ff5050'],[5,2,'#ff5050'],[6,2,'#ff5050'],[7,2,'#ff5050'],[8,2,'#ff5050'],[9,2,'#e84040'],
+    // 脸 + 大眼
+    [2,3,'#e84040'],[3,3,'#ff5050'],[4,3,'#fff'],[5,3,'#222'],[6,3,'#ff5050'],[7,3,'#ff5050'],[8,3,'#fff'],[9,3,'#222'],[10,3,'#e84040'],
+    [2,4,'#e84040'],[3,4,'#ff5050'],[4,4,'#fff'],[5,4,'#222'],[6,4,'#ff5050'],[7,4,'#ff5050'],[8,4,'#fff'],[9,4,'#222'],[10,4,'#e84040'],
+    // 喙
+    [2,5,'#e84040'],[3,5,'#ff5050'],[4,5,'#ffaa00'],[5,5,'#ff8800'],[6,5,'#ff5050'],[7,5,'#ff5050'],[8,5,'#ff5050'],[9,5,'#ff5050'],[10,5,'#e84040'],
+    [2,6,'#e84040'],[3,6,'#ff5050'],[4,6,'#ffaa00'],[5,6,'#ff8800'],[6,6,'#ff5050'],[7,6,'#ff5050'],[8,6,'#ff5050'],[9,6,'#ff5050'],[10,6,'#e84040'],
+    // 身体 + 白肚皮
+    [1,7,'#e84040'],[2,7,'#ff5050'],[3,7,'#ff5050'],[4,7,'#fff'],[5,7,'#fff'],[6,7,'#ff5050'],[7,7,'#ff5050'],[8,7,'#ff5050'],[9,7,'#ff5050'],[10,7,'#e84040'],[11,7,'#e84040'],
+    [1,8,'#e84040'],[2,8,'#ff5050'],[3,8,'#fff'],[4,8,'#fff'],[5,8,'#fff'],[6,8,'#fff'],[7,8,'#ff5050'],[8,8,'#ff5050'],[9,8,'#ff5050'],[10,8,'#e84040'],[11,8,'#e84040'],
+    [1,9,'#e84040'],[2,9,'#ff5050'],[3,9,'#fff'],[4,9,'#fff'],[5,9,'#fff'],[6,9,'#fff'],[7,9,'#ff5050'],[8,9,'#ff5050'],[9,9,'#ff5050'],[10,9,'#e84040'],
+    [2,10,'#e84040'],[3,10,'#fff'],[4,10,'#fff'],[5,10,'#fff'],[6,10,'#ff5050'],[7,10,'#ff5050'],[8,10,'#ff5050'],[9,10,'#e84040'],
+    [3,11,'#e84040'],[4,11,'#ff5050'],[5,11,'#fff'],[6,11,'#ff5050'],[7,11,'#ff5050'],[8,11,'#e84040'],
+    // 尾巴
+    [0,8,'#e84040'],[0,9,'#e84040'],[-1,9,'#cc3333'],[-1,10,'#cc3333'],
+    // 脚
+    [3,12,'#ff8800'],[4,12,'#ff8800'],[5,12,'#ff8800'],
+    [3,13,'#ff8800'],[5,13,'#ff8800'],
+    [8,12,'#ff8800'],[9,12,'#ff8800'],
+    [8,13,'#ff8800'],
+  ];
+
+  // 翅膀（动画）
+  const wingPixels = wingUp > 0.3
+    ? [[7,5,'#cc3333'],[8,5,'#cc3333'],[8,6,'#cc3333'],[9,6,'#e84040']]  // 翅高
+    : wingUp < -0.3
+    ? [[6,8,'#cc3333'],[7,8,'#cc3333'],[6,9,'#cc3333'],[7,9,'#cc3333'],[8,9,'#e84040']]
+    : [[7,7,'#cc3333'],[8,7,'#cc3333'],[6,8,'#cc3333'],[7,8,'#cc3333'],[6,9,'#cc3333'],[7,9,'#cc3333']];
+
+  pixels.forEach(([rx, ry, color]) => PX(rx, ry, color));
+  wingPixels.forEach(([rx, ry, color]) => PX(rx, ry, color));
+
+  // 脸颊红晕
+  PX(11,5,'#ff8888');
+  PX(1,5,'#ff8888');
+
+  // 眼睛高光
+  PX(4,3,'#aaddff');
+  PX(8,3,'#aaddff');
+}
+
+function drawBirdDeath() {
+  // Draw falling bird pieces on death screen
+  // Not needed - particles handle death effects
+}
+
+function drawBackgroundBirds() {
+  // 远处小鸟剪影
+  const bgBirds = [
+    { x: 150, y: 80, phase: 0 },
+    { x: 260, y: 65, phase: 1.5 },
+    { x: 340, y: 95, phase: 3 },
+    { x: 100, y: 120, phase: 2.2 },
+  ];
+
+  bgBirds.forEach(b => {
+    const bx = (b.x + Math.sin(frameCount * 0.015 + b.phase) * 40 + W) % W;
+    const by = b.y + Math.sin(frameCount * 0.025 + b.phase) * 8;
+    const wingUp = Math.sin(frameCount * 0.08 + b.phase) > 0;
+
+    ctx.fillStyle = 'rgba(20,30,50,0.6)';
+    // V 字飞行剪影
+    ctx.fillRect(bx, by, 4, 1);
+    ctx.fillRect(bx - 1, by, 2, 1);
+    if (wingUp) {
+      ctx.fillRect(bx + 1, by - 1, 2, 1);
+      ctx.fillRect(bx - 2, by - 1, 2, 1);
+    } else {
+      ctx.fillRect(bx + 1, by + 1, 2, 1);
+      ctx.fillRect(bx - 2, by + 1, 2, 1);
+    }
+  });
+}
+
+// ============================================================
+// GAME LOGIC
+// ============================================================
+
+function resetGame() {
+  bird = { x: 80, y: H / 2, vy: 0 };
+  pipes = [];
+  score = 0;
+  passedPipes = new Set();
+  particles = [];
+  screenShake = 0;
+  frameCount = 0;
+  gameState = 'waiting';
+  document.getElementById('scoreText').textContent = '0';
+  mouseY = H / 2;
+  targetMouseY = H / 2;
+}
+
+function spawnPipe() {
+  const minTop = 60;
+  const maxTop = H - GROUND_H - PIPE_GAP - 60;
+  const topH = minTop + Math.random() * (maxTop - minTop);
+  pipes.push({
+    x: W + 20,
+    topH: topH,
+    bottomY: topH + PIPE_GAP,
+    id: Date.now() + Math.random(),
+  });
+}
+
+function update() {
+  frameCount++;
+
+  // Smooth mouse tracking
+  targetMouseY = Math.max(20, Math.min(H - GROUND_H - 20, targetMouseY));
+  mouseY += (targetMouseY - mouseY) * 0.25;
+
+  if (gameState === 'waiting') {
+    // Bob bird gently
+    bird.y = H / 2 + Math.sin(frameCount * 0.05) * 12;
+    bird.vy = 0;
+    // Spawn clouds but no pipes
+    updateParticles();
+    return;
+  }
+
+  if (gameState === 'dead') {
+    updateParticles();
+    // Bird falls after death
+    bird.vy += GRAVITY;
+    bird.y += bird.vy;
+    if (bird.y > H - GROUND_H - 10) {
+      bird.y = H - GROUND_H - 10;
+      bird.vy = 0;
+      if (screenShake > 0) screenShake *= 0.85;
+    }
+    return;
+  }
+
+  // === PLAYING ===
+
+  // Bird physics
+  bird.vy += GRAVITY;
+  bird.y += bird.vy;
+
+  // Clamp bird rotation (visual only)
+  const birdAngle = Math.max(-0.5, Math.min(0.8, bird.vy * 0.08));
+
+  // Move pipes
+  pipes.forEach(pipe => {
+    pipe.x -= Math.min(PIPE_SPEED_MAX, PIPE_SPEED_BASE + score * PIPE_SPEED_PER_SCORE);
+  });
+
+  // Remove off-screen pipes
+  pipes = pipes.filter(pipe => pipe.x > -PIPE_WIDTH - 20);
+
+  // Spawn pipes
+  if (frameCount % Math.floor(Math.max(PIPE_SPAWN_MIN, PIPE_SPAWN_INTERVAL - score * 1.5)) === 0 || (pipes.length === 0 && frameCount > 30)) {
+    spawnPipe();
+  }
+
+  // Score check
+  pipes.forEach(pipe => {
+    if (!passedPipes.has(pipe.id) && pipe.x + PIPE_WIDTH < bird.x) {
+      passedPipes.add(pipe.id);
+      score++;
+      document.getElementById('scoreText').textContent = score;
+      // Score particles
+      spawnParticles(bird.x, bird.y, 12, ['#f5c842', '#ffe880', '#ffffff', '#f0b850'], 2);
+    }
+  });
+
+  // Collision detection
+  const birdHitbox = {
+    x: bird.x + 2,
+    y: bird.y + 2,
+    w: 24,
+    h: 22,
+  };
+
+  // Ground / ceiling
+  if (bird.y > H - GROUND_H - 14 || bird.y < -10) {
+    die();
+    return;
+  }
+
+  // Pipes
+  for (const pipe of pipes) {
+    // Top pipe
+    if (
+      birdHitbox.x + birdHitbox.w > pipe.x + 4 &&
+      birdHitbox.x < pipe.x + PIPE_WIDTH - 4 &&
+      birdHitbox.y < pipe.topH
+    ) {
+      die();
+      return;
+    }
+    // Bottom pipe
+    if (
+      birdHitbox.x + birdHitbox.w > pipe.x + 4 &&
+      birdHitbox.x < pipe.x + PIPE_WIDTH - 4 &&
+      birdHitbox.y + birdHitbox.h > pipe.bottomY
+    ) {
+      die();
+      return;
+    }
+  }
+
+  updateParticles();
+}
+
+function die() {
+  if (gameState === 'dead') return;
+  gameState = 'dead';
+  screenShake = 12;
+
+  // Death particles
+  spawnParticles(bird.x + 12, bird.y + 10, 30, [
+    '#f5c842', '#ffe880', '#ff6b3a', '#ffffff', '#e8a820'
+  ], 5);
+
+  // Save best score
+  if (score > bestScore) {
+    bestScore = score;
+    localStorage.setItem('pixelBirdBest', bestScore);
+    document.getElementById('bestText').textContent = bestScore;
+  }
+
+  // Screen shake
+  screenShake = 12;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Screen shake offset
+  let shakeX = 0, shakeY = 0;
+  if (screenShake > 0.5) {
+    shakeX = (Math.random() - 0.5) * screenShake;
+    shakeY = (Math.random() - 0.5) * screenShake;
+    screenShake *= 0.8;
+  }
+
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  // Sky
+  drawSky();
+
+  // Background birds
+  drawBackgroundBirds();
+
+  // Clouds
+  drawClouds();
+
+  // Pipes
+  pipes.forEach(drawPipe);
+
+  // Ground
+  drawGround();
+
+  // Bird
+  drawBird();
+
+  // Particles
+  drawParticles();
+
+  ctx.restore();
+
+  // === OVERLAY UI ===
+
+  if (gameState === 'waiting') {
+    // Title
+    drawPixelText('PIXEL', W / 2 - 40, 200, '#ffffff', 2);
+    drawPixelText('BIRD', W / 2 - 32, 230, '#f5c842', 2);
+
+    // Start prompt
+    const blink = Math.sin(frameCount * 0.06) > 0;
+    if (blink) {
+      drawPixelText('CLICK TO', W / 2 - 48, 320, '#ffffff', 1);
+      drawPixelText('START!', W / 2 - 32, 340, '#ffe880', 1);
+    }
+
+    // Instructions
+    drawPixelText('MOVE MOUSE', W / 2 - 56, 440, '#8b7355', 1);
+    drawPixelText('UP & DOWN', W / 2 - 56, 460, '#8b7355', 1);
+  }
+
+  if (gameState === 'dead') {
+    // Game over panel
+    ctx.fillStyle = 'rgba(0,0,0,.55)';
+    ctx.fillRect(0, 160, W, 240);
+
+    drawPixelText('GAME', W / 2 - 32, 200, '#ff6b3a', 2);
+    drawPixelText('OVER', W / 2 - 32, 230, '#ff6b3a', 2);
+
+    drawPixelText('SCORE', W / 2 - 32, 280, '#ffffff', 1);
+    drawPixelText(String(score), W / 2 - 8 * String(score).length, 300, '#f5c842', 2);
+
+    if (score >= bestScore && score > 0) {
+      drawPixelText('★ NEW BEST! ★', W / 2 - 72, 340, '#ffe880', 1);
+    }
+
+    // Play again prompt
+    const blink = Math.sin(frameCount * 0.06) > 0;
+    if (blink) {
+      drawPixelText('CLICK TO', W / 2 - 48, 380, '#ffffff', 1);
+      drawPixelText('RETRY', W / 2 - 28, 398, '#f5c842', 1);
+    }
+  }
+
+  if (gameState === 'playing') {
+    // Score display during gameplay
+    drawPixelText(String(score), W / 2 - 6 * String(score).length, 40, 'rgba(255,255,255,.7)', 2);
+  }
+}
+
+// ============================================================
+// PIXEL TEXT RENDERER (simple monospace)
+// ============================================================
+const PIXEL_FONT = {
+  'A': [' XX ','X  X','XXXX','X  X','X  X'],
+  'B': ['XXX ','X  X','XXX ','X  X','XXX '],
+  'C': [' XXX','X   ','X   ','X   ',' XXX'],
+  'D': ['XXX ','X  X','X  X','X  X','XXX '],
+  'E': ['XXXX','X   ','XXX ','X   ','XXXX'],
+  'F': ['XXXX','X   ','XXX ','X   ','X   '],
+  'G': [' XXX','X   ','X XX','X  X',' XXX'],
+  'H': ['X  X','X  X','XXXX','X  X','X  X'],
+  'I': ['XXX',' X ',' X ',' X ','XXX'],
+  'J': ['  XX','   X','   X','X  X',' XX '],
+  'K': ['X  X','X X ','XX  ','X X ','X  X'],
+  'L': ['X   ','X   ','X   ','X   ','XXXX'],
+  'M': ['X   X','XX XX','X X X','X   X','X   X'],
+  'N': ['X  X','XX X','X XX','X  X','X  X'],
+  'O': [' XX ','X  X','X  X','X  X',' XX '],
+  'P': ['XXX ','X  X','XXX ','X   ','X   '],
+  'Q': [' XX ','X  X','X XX',' XX ','   X'],
+  'R': ['XXX ','X  X','XXX ','X X ','X  X'],
+  'S': [' XXX','X   ',' XX ','   X','XXX '],
+  'T': ['XXX',' X ',' X ',' X ',' X '],
+  'U': ['X  X','X  X','X  X','X  X',' XX '],
+  'V': ['X  X','X  X','X  X',' XX ',' XX '],
+  'W': ['X   X','X   X','X X X','XX XX','X   X'],
+  'X': ['X  X',' XX ',' XX ',' XX ','X  X'],
+  'Y': ['X  X',' XX ',' X ',' X ',' X '],
+  'Z': ['XXXX','   X',' XX ','X   ','XXXX'],
+  '!': ['X','X','X',' ','X'],
+  '★': ['  X  ','XXXX','XXXX','  X  ','     '],
+  '0': [' XX ','X  X','X  X','X  X',' XX '],
+  '1': [' X  ','XX  ',' X  ',' X  ','XXX'],
+  '2': [' XX ','X  X','  X ',' X  ','XXXX'],
+  '3': ['XXX ','   X',' XX ','   X','XXX '],
+  '4': ['X  X','X  X','XXXX','   X','   X'],
+  '5': ['XXXX','X   ','XXX ','   X','XXX '],
+  '6': [' XX ','X   ','XXX ','X  X',' XX '],
+  '7': ['XXXX','   X','  X ',' X  ','X   '],
+  '8': [' XX ','X  X',' XX ','X  X',' XX '],
+  '9': [' XX ','X  X',' XXX','   X',' XX '],
+  ' ': ['   ','   ','   ','   ','   '],
+};
+
+function drawPixelText(text, ox, oy, color, scale = 1) {
+  let cx = ox;
+  for (const ch of text) {
+    const glyph = PIXEL_FONT[ch];
+    if (glyph) {
+      ctx.fillStyle = color;
+      for (let row = 0; row < glyph.length; row++) {
+        for (let col = 0; col < glyph[row].length; col++) {
+          if (glyph[row][col] !== ' ') {
+            ctx.fillRect(
+              Math.floor(cx + col * scale),
+              Math.floor(oy + row * scale),
+              scale, scale
+            );
+          }
+        }
+      }
+      cx += (glyph[0].length + 1) * scale;
+    } else {
+      cx += 4 * scale;
+    }
+  }
+}
+
+// ============================================================
+// INPUT HANDLING
+// ============================================================
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const scaleY = H / rect.height;
+  targetMouseY = (e.clientY - rect.top) * scaleY;
+});
+
+canvas.addEventListener('click', () => {
+  if (gameState === 'waiting') {
+    gameState = 'playing';
+    bird.y = H / 2;
+    bird.vy = FLAP_FORCE * 0.8;
+    frameCount = 0;
+    spawnPipe();
+  } else if (gameState === 'playing') {
+    // Flap on click
+    bird.vy = FLAP_FORCE;
+    spawnParticles(bird.x + 10, bird.y + 14, 5, ['#ffffff', '#ffe880'], 1.5);
+  } else if (gameState === 'dead') {
+    resetGame();
+    gameState = 'playing';
+    frameCount = 0;
+    spawnPipe();
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (gameState === 'waiting') {
+      gameState = 'playing';
+      bird.y = H / 2;
+      bird.vy = FLAP_FORCE * 0.8;
+      frameCount = 0;
+      spawnPipe();
+    } else if (gameState === 'playing') {
+      bird.vy = FLAP_FORCE;
+      spawnParticles(bird.x + 10, bird.y + 14, 5, ['#ffffff', '#ffe880'], 1.5);
+    } else if (gameState === 'dead') {
+      resetGame();
+      gameState = 'playing';
+      frameCount = 0;
+      spawnPipe();
+    }
+  }
+});
+
+document.getElementById('restartBtn').addEventListener('click', () => {
+  resetGame();
+});
+
+// Touch support
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const scaleY = H / rect.height;
+  targetMouseY = (e.touches[0].clientY - rect.top) * scaleY;
+}, { passive: false });
+
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const scaleY = H / rect.height;
+  targetMouseY = (e.touches[0].clientY - rect.top) * scaleY;
+
+  if (gameState === 'waiting') {
+    gameState = 'playing';
+    bird.y = H / 2;
+    bird.vy = FLAP_FORCE * 0.8;
+    frameCount = 0;
+    spawnPipe();
+  } else if (gameState === 'playing') {
+    bird.vy = FLAP_FORCE;
+    spawnParticles(bird.x + 10, bird.y + 14, 5, ['#ffffff', '#ffe880'], 1.5);
+  } else if (gameState === 'dead') {
+    resetGame();
+    gameState = 'playing';
+    frameCount = 0;
+    spawnPipe();
+  }
+}, { passive: false });
+
+// ============================================================
+// GAME LOOP
+// ============================================================
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// Start
+gameLoop();
+
+console.log('🐤 Pixel Bird 像素小鸟已就绪！');
+console.log('  🖱 鼠标上下移动控制小鸟');
+console.log('  🖱 点击屏幕让小鸟飞起来');
+console.log('  ⌨ 空格键也能飞');
+console.log('  🏆 穿过管道得分');
+</script>
+</body>
+</html>
